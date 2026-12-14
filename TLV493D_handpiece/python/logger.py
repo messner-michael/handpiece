@@ -17,7 +17,7 @@ EXPECTED_RATE_HZ = 20
 FLUSH_EVERY = 20
 
 # ==================================================
-# EXPECTED CSV HEADER (13 COLUMNS)
+# CSV HEADER (19 ESP32 COLUMNS)
 # ==================================================
 
 EXPECTED_HEADER = [
@@ -36,7 +36,14 @@ EXPECTED_HEADER = [
     "s2_Bz_mT",
     "s2_temp_C",
 
-    "missed_samples"
+    "s3_valid",
+    "s3_Bx_mT",
+    "s3_By_mT",
+    "s3_Bz_mT",
+    "s3_temp_C",
+
+    "missed_samples",
+    "grip"
 ]
 
 EXPECTED_COLUMNS = len(EXPECTED_HEADER)
@@ -60,7 +67,8 @@ print("===================================")
 print(f"Serial port: {SERIAL_PORT}")
 print(f"Baud rate:   {BAUD_RATE}")
 print(f"Sample rate: {EXPECTED_RATE_HZ} Hz")
-print(f"Expected columns: {EXPECTED_COLUMNS}")
+print(f"ESP32 columns: {EXPECTED_COLUMNS}")
+print(f"Saved columns: {EXPECTED_COLUMNS + 1}")
 print(f"Output file: {filename}")
 print("===================================")
 
@@ -78,9 +86,14 @@ try:
 except serial.SerialException as e:
     print("\nERROR: Could not open serial port!")
     print(e)
+    print("\nCheck:")
+    print("- Correct COM port")
+    print("- PlatformIO Serial Monitor is closed")
+    print("- No other application uses the port")
+
     raise SystemExit(1)
 
-# ESP32 may reset when serial connection opens
+# Allow ESP32 to initialize
 time.sleep(2)
 
 # ==================================================
@@ -115,6 +128,10 @@ try:
     print("Waiting for measurements...\n")
 
     while True:
+
+        # ------------------------------------------
+        # READ SERIAL LINE
+        # ------------------------------------------
 
         raw_line = ser.readline()
 
@@ -165,6 +182,7 @@ try:
                 header_received = True
 
                 print("\nCSV HEADER DETECTED")
+                print(f"Columns: {EXPECTED_COLUMNS}")
                 print("Recording started!\n")
 
                 continue
@@ -176,7 +194,9 @@ try:
                 try:
                     int(values[0])
                     int(values[1])
+
                 except ValueError:
+                    print(f"Unexpected line: {line}")
                     continue
 
                 writer.writerow(
@@ -185,14 +205,12 @@ try:
 
                 header_received = True
 
-                print("\nWARNING: Header was missed.")
+                print("\nWARNING: CSV header was missed.")
                 print("Reconstructed header.")
                 print("Recording started!\n")
 
             else:
-                print(
-                    f"Unexpected line: {line}"
-                )
+                print(f"Unexpected line: {line}")
                 continue
 
         # ------------------------------------------
@@ -210,11 +228,16 @@ try:
 
             continue
 
+        # ------------------------------------------
+        # VALIDATE DATA
+        # ------------------------------------------
+
         try:
 
             sample_id = int(values[0])
             timestamp_us = int(values[1])
-            missed = int(values[12])
+            missed = int(values[17])
+            grip = int(values[18])
 
         except (ValueError, IndexError):
 
@@ -222,7 +245,7 @@ try:
             continue
 
         # ------------------------------------------
-        # DETECT MISSING SAMPLES
+        # DETECT MISSING SAMPLE IDS
         # ------------------------------------------
 
         if last_sample_id is not None:
@@ -275,6 +298,7 @@ try:
             print(
                 f"Samples: {samples_saved:7d} | "
                 f"Rate: {actual_rate:5.2f} Hz | "
+                f"Grip: {grip:4d} | "
                 f"ESP32 missed ticks: {reported_missed}",
                 end="\r"
             )

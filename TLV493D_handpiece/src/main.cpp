@@ -9,12 +9,18 @@ using namespace ifx::tlx493d;
 // PIN CONFIGURATION
 // ==================================================
 
-#define SDA_0 2
-#define SCL_0 1
+// Three separate physical I2C connections
+#define SDA_1 2
+#define SCL_1 1
 
-#define SDA_1 12
-#define SCL_1 13
+#define SDA_2 4
+#define SCL_2 3
 
+#define SDA_3 6
+#define SCL_3 5
+
+// Analog Hall sensor
+#define GRIP_PIN 9
 
 // ==================================================
 // SAMPLING CONFIGURATION
@@ -25,10 +31,30 @@ using namespace ifx::tlx493d;
 
 // ==================================================
 // SENSOR OBJECTS
+// All three share the same hardware I2C controller.
+// The controller is switched between pin pairs.
 // ==================================================
 
-TLx493D_A1B6 sensor1(Wire,  TLx493D_IIC_ADDR_A0_e);
-TLx493D_A1B6 sensor2(Wire1, TLx493D_IIC_ADDR_A0_e);
+TLx493D_A1B6 sensor1(Wire, TLx493D_IIC_ADDR_A0_e);
+TLx493D_A1B6 sensor2(Wire, TLx493D_IIC_ADDR_A0_e);
+TLx493D_A1B6 sensor3(Wire, TLx493D_IIC_ADDR_A0_e);
+
+bool wireStarted = false;
+
+// ==================================================
+// I2C BUS SELECTION
+// ==================================================
+
+void selectI2CBus(uint8_t sda, uint8_t scl) {
+
+    if (wireStarted) {
+        Wire.end();
+    }
+
+    Wire.begin(sda, scl, 100000);
+
+    wireStarted = true;
+}
 
 // ==================================================
 // HARDWARE TIMER
@@ -40,6 +66,7 @@ volatile bool sampleRequested = false;
 volatile uint32_t missedSamples = 0;
 
 void IRAM_ATTR onTimer() {
+
     if (sampleRequested) {
         missedSamples++;
     }
@@ -61,6 +88,9 @@ struct MagneticData {
 
 MagneticData mag1;
 MagneticData mag2;
+MagneticData mag3;
+
+uint16_t grip = 0;
 
 // ==================================================
 // TIMING
@@ -78,40 +108,85 @@ void setup() {
     Serial.begin(115200);
     delay(1000);
 
-    // Initialize I2C buses
-    Wire.begin(SDA_0, SCL_0, 100000);
-    Wire1.begin(SDA_1, SCL_1, 100000);
+    // Analog Hall sensor
+    digitalWrite(11, HIGH);
+    digitalWrite(10, LOW);
+    pinMode(GRIP_PIN, INPUT);
 
-    Serial.println("# Initializing sensors");
+    analogReadResolution(12);
+    analogSetPinAttenuation(GRIP_PIN, ADC_11db);
 
+    // --------------------------------------------------
+    // SENSOR 1
+    // --------------------------------------------------
+
+    Serial.println("# Initializing sensor 1");
+
+    selectI2CBus(SDA_1, SCL_1);
     sensor1.begin();
+
     Serial.println("# Sensor 1 initialized");
 
+    // --------------------------------------------------
+    // SENSOR 2
+    // --------------------------------------------------
+
+    Serial.println("# Initializing sensor 2");
+
+    selectI2CBus(SDA_2, SCL_2);
     sensor2.begin();
+
     Serial.println("# Sensor 2 initialized");
 
-    // CSV metadata
-    Serial.println("# Format: synchronized magnetic/optical calibration dataset");
-    Serial.println("# Magnetic field unit: mT");
-    Serial.println("# Temperature unit: degC");
-    Serial.println("# Time unit: us");
+    // --------------------------------------------------
+    // SENSOR 3
+    // --------------------------------------------------
+
+    Serial.println("# Initializing sensor 3");
+
+    selectI2CBus(SDA_3, SCL_3);
+    sensor3.begin();
+
+    Serial.println("# Sensor 3 initialized");
+
+    // --------------------------------------------------
+    // CSV METADATA
+    // --------------------------------------------------
+
+    Serial.println("# Synchronized magnetic/optical dataset");
+    Serial.println("# Magnetic field: mT");
+    Serial.println("# Temperature: degC");
+    Serial.println("# Time: us");
+
     Serial.print("# Sampling frequency: ");
     Serial.print(SAMPLE_RATE_HZ);
     Serial.println(" Hz");
 
-    // CSV header
+    // --------------------------------------------------
+    // CSV HEADER
+    // --------------------------------------------------
+
     Serial.println(
         "sample_id,"
         "timestamp_us,"
-        "s1_valid,s1_Bx_mT,s1_By_mT,s1_Bz_mT,s1_temp_C,"
-        "s2_valid,s2_Bx_mT,s2_By_mT,s2_Bz_mT,s2_temp_C,"
-        "missed_samples"
 
+        "s1_valid,s1_Bx_mT,s1_By_mT,s1_Bz_mT,s1_temp_C,"
+
+        "s2_valid,s2_Bx_mT,s2_By_mT,s2_Bz_mT,s2_temp_C,"
+
+        "s3_valid,s3_Bx_mT,s3_By_mT,s3_Bz_mT,s3_temp_C,"
+
+        "missed_samples,"
+        "grip"
     );
+
+    // --------------------------------------------------
+    // TIMER INITIALIZATION
+    // --------------------------------------------------
 
     startTimeUs = micros();
 
-    // Timer: 80 MHz / 80 = 1 MHz
+    // 80 MHz / 80 = 1 MHz
     sampleTimer = timerBegin(0, 80, true);
 
     timerAttachInterrupt(
@@ -119,7 +194,7 @@ void setup() {
         &onTimer,
         true
     );
-    
+
     timerAlarmWrite(
         sampleTimer,
         SAMPLE_INTERVAL_US,
@@ -141,7 +216,10 @@ void loop() {
         return;
     }
 
-    // Consume timer request
+    // --------------------------------------------------
+    // CONSUME TIMER REQUEST
+    // --------------------------------------------------
+
     noInterrupts();
 
     sampleRequested = false;
@@ -154,7 +232,12 @@ void loop() {
     // Timestamp at start of acquisition
     uint32_t timestampUs = micros() - startTimeUs;
 
-    // Read sensor 1
+    // --------------------------------------------------
+    // SENSOR 1
+    // --------------------------------------------------
+
+    selectI2CBus(SDA_1, SCL_1);
+
     mag1.valid = sensor1.getMagneticFieldAndTemperature(
         &mag1.x,
         &mag1.y,
@@ -162,7 +245,12 @@ void loop() {
         &mag1.temperature
     );
 
-    // Read sensor 2
+    // --------------------------------------------------
+    // SENSOR 2
+    // --------------------------------------------------
+
+    selectI2CBus(SDA_2, SCL_2);
+
     mag2.valid = sensor2.getMagneticFieldAndTemperature(
         &mag2.x,
         &mag2.y,
@@ -170,13 +258,40 @@ void loop() {
         &mag2.temperature
     );
 
-    // Output synchronized CSV row
+    // --------------------------------------------------
+    // SENSOR 3
+    // --------------------------------------------------
+
+    selectI2CBus(SDA_3, SCL_3);
+
+    mag3.valid = sensor3.getMagneticFieldAndTemperature(
+        &mag3.x,
+        &mag3.y,
+        &mag3.z,
+        &mag3.temperature
+    );
+
+    // --------------------------------------------------
+    // ANALOG HALL SENSOR
+    // --------------------------------------------------
+
+    grip = analogRead(GRIP_PIN);
+
+    // --------------------------------------------------
+    // CSV OUTPUT
+    // --------------------------------------------------
+
     Serial.printf(
         "%lu,%lu,"
+
         "%d,%.5f,%.5f,%.5f,%.3f,"
+
         "%d,%.5f,%.5f,%.5f,%.3f,"
-        "%lu\n",
-        
+
+        "%d,%.5f,%.5f,%.5f,%.3f,"
+
+        "%lu,%u\n",
+
         (unsigned long)sampleID,
         (unsigned long)timestampUs,
 
@@ -192,7 +307,14 @@ void loop() {
         mag2.z,
         mag2.temperature,
 
-        (unsigned long)missed
+        mag3.valid,
+        mag3.x,
+        mag3.y,
+        mag3.z,
+        mag3.temperature,
+
+        (unsigned long)missed,
+        grip
     );
 
     sampleID++;
