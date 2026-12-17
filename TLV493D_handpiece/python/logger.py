@@ -16,6 +16,13 @@ OUTPUT_DIR = "data"
 EXPECTED_RATE_HZ = 20
 FLUSH_EVERY = 20
 
+# A sensor that repeats exactly the same Bx/By/Bz this many samples in a row is stuck
+# (20 samples = 1 s at 20 Hz). A working sensor never does this.
+STUCK_WARN_SAMPLES = 20
+
+# Position of the Bx value of every sensor in one ESP32 row (By and Bz follow directly)
+SENSOR_FIRST_B_COLUMN = {"s1": 3, "s2": 8, "s3": 13}
+
 # ==================================================
 # CSV HEADER (19 ESP32 COLUMNS)
 # ==================================================
@@ -115,6 +122,11 @@ samples_saved = 0
 malformed_rows = 0
 last_sample_id = None
 reported_missed = 0
+
+# For the stuck-sensor check: last reading and number of identical repeats per sensor
+last_readings = {}
+repeat_count = {name: 0 for name in SENSOR_FIRST_B_COLUMN}
+stuck_sensors = set()
 
 start_pc_time = time.time()
 
@@ -263,6 +275,38 @@ try:
         reported_missed += missed
 
         # ------------------------------------------
+        # DETECT STUCK SENSORS
+        # ------------------------------------------
+
+        for name, first in SENSOR_FIRST_B_COLUMN.items():
+
+            reading = tuple(values[first:first + 3])   # Bx, By, Bz as text
+
+            if reading == last_readings.get(name):
+                repeat_count[name] += 1
+            else:
+                repeat_count[name] = 0
+
+            last_readings[name] = reading
+
+            # repeat_count = repeats, so +1 = number of identical readings
+            if (
+                repeat_count[name] + 1 >= STUCK_WARN_SAMPLES
+                and name not in stuck_sensors
+            ):
+
+                stuck_sensors.add(name)
+
+                seconds = STUCK_WARN_SAMPLES / EXPECTED_RATE_HZ
+
+                print(
+                    f"\n\n\aWARNING: sensor {name} is STUCK "
+                    f"(same reading for {seconds:.0f} s, sample {sample_id}).\n"
+                    f"The data of this sensor is useless from here on. "
+                    f"Stop with Ctrl+C and record again.\n"
+                )
+
+        # ------------------------------------------
         # PC TIMESTAMP
         # ------------------------------------------
 
@@ -295,11 +339,17 @@ try:
                 if elapsed > 0 else 0
             )
 
+            stuck_text = (
+                " | STUCK: " + ", ".join(sorted(stuck_sensors))
+                if stuck_sensors else ""
+            )
+
             print(
                 f"Samples: {samples_saved:7d} | "
                 f"Rate: {actual_rate:5.2f} Hz | "
                 f"Grip: {grip:4d} | "
-                f"ESP32 missed ticks: {reported_missed}",
+                f"ESP32 missed ticks: {reported_missed}"
+                f"{stuck_text}",
                 end="\r"
             )
 
@@ -331,6 +381,10 @@ finally:
     print(f"Samples saved:       {samples_saved}")
     print(f"Malformed rows:      {malformed_rows}")
     print(f"ESP32 missed ticks:  {reported_missed}")
+    print(
+        "Stuck sensors:       "
+        + (", ".join(sorted(stuck_sensors)) if stuck_sensors else "none")
+    )
     print(f"Recording duration:  {elapsed:.2f} s")
 
     if elapsed > 0:
