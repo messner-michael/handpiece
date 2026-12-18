@@ -20,6 +20,10 @@ FLUSH_EVERY = 20
 # (20 samples = 1 s at 20 Hz). A working sensor never does this.
 STUCK_WARN_SAMPLES = 20
 
+# A stuck sensor counts as working again after this many readings in a row that change
+# (5 samples = 0.25 s at 20 Hz)
+RECOVER_SAMPLES = 5
+
 # Position of the Bx value of every sensor in one ESP32 row (By and Bz follow directly)
 SENSOR_FIRST_B_COLUMN = {"s1": 3, "s2": 8, "s3": 13}
 
@@ -123,10 +127,19 @@ malformed_rows = 0
 last_sample_id = None
 reported_missed = 0
 
-# For the stuck-sensor check: last reading and number of identical repeats per sensor
+# For the stuck-sensor check:
+#   last_readings  = last Bx/By/Bz of every sensor
+#   repeat_count   = how many times in a row the same reading came again
+#   change_count   = how many readings in a row were different from the one before
+#   stuck_sensors  = sensors that are stuck right now
+#   ever_stuck     = sensors that were stuck at any time (for the final summary)
+#   stuck_start    = sample number where the sensor froze
 last_readings = {}
 repeat_count = {name: 0 for name in SENSOR_FIRST_B_COLUMN}
+change_count = {name: 0 for name in SENSOR_FIRST_B_COLUMN}
 stuck_sensors = set()
+ever_stuck = set()
+stuck_start = {}
 
 start_pc_time = time.time()
 
@@ -284,26 +297,45 @@ try:
 
             if reading == last_readings.get(name):
                 repeat_count[name] += 1
+                change_count[name] = 0
             else:
                 repeat_count[name] = 0
+                change_count[name] += 1
 
             last_readings[name] = reading
 
-            # repeat_count = repeats, so +1 = number of identical readings
-            if (
-                repeat_count[name] + 1 >= STUCK_WARN_SAMPLES
-                and name not in stuck_sensors
-            ):
+            if name not in stuck_sensors:
 
-                stuck_sensors.add(name)
+                # repeat_count = repeats, so +1 = number of identical readings
+                if repeat_count[name] + 1 >= STUCK_WARN_SAMPLES:
 
-                seconds = STUCK_WARN_SAMPLES / EXPECTED_RATE_HZ
+                    stuck_sensors.add(name)
+                    ever_stuck.add(name)
+                    stuck_start[name] = sample_id - repeat_count[name]
+
+                    seconds = STUCK_WARN_SAMPLES / EXPECTED_RATE_HZ
+
+                    print(
+                        f"\n\n\aWARNING: sensor {name} is STUCK "
+                        f"(same reading for {seconds:.0f} s, sample {sample_id}).\n"
+                        f"The firmware tries to restart it. Watch for "
+                        f"'sensor {name} is WORKING AGAIN'.\n"
+                        f"If that does not appear within a few seconds, "
+                        f"stop with Ctrl+C and record again.\n"
+                    )
+
+            # Sensor was stuck, but its values change again -> it works again
+            elif change_count[name] >= RECOVER_SAMPLES:
+
+                stuck_sensors.discard(name)
+
+                stuck_seconds = (sample_id - stuck_start[name]) / EXPECTED_RATE_HZ
 
                 print(
-                    f"\n\n\aWARNING: sensor {name} is STUCK "
-                    f"(same reading for {seconds:.0f} s, sample {sample_id}).\n"
-                    f"The data of this sensor is useless from here on. "
-                    f"Stop with Ctrl+C and record again.\n"
+                    f"\n\nOK: sensor {name} is WORKING AGAIN "
+                    f"(sample {sample_id}). "
+                    f"It was stuck for about {stuck_seconds:.1f} s; "
+                    f"those rows are useless.\n"
                 )
 
         # ------------------------------------------
@@ -381,10 +413,15 @@ finally:
     print(f"Samples saved:       {samples_saved}")
     print(f"Malformed rows:      {malformed_rows}")
     print(f"ESP32 missed ticks:  {reported_missed}")
-    print(
-        "Stuck sensors:       "
-        + (", ".join(sorted(stuck_sensors)) if stuck_sensors else "none")
-    )
+    if not ever_stuck:
+        stuck_summary = "none"
+    else:
+        stuck_summary = ", ".join(
+            f"{name} ({'still stuck at the end' if name in stuck_sensors else 'recovered'})"
+            for name in sorted(ever_stuck)
+        )
+
+    print(f"Stuck sensors:       {stuck_summary}")
     print(f"Recording duration:  {elapsed:.2f} s")
 
     if elapsed > 0:
